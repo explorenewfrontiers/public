@@ -15,26 +15,60 @@ export interface ProductRow {
   metadata?: Record<string, string>;
 }
 
+function firstPresent(row: Record<string, unknown>, keys: string[]): unknown {
+  for (const key of keys) {
+    const value = row[key];
+    if (value !== undefined && value !== null && value !== '') {
+      return value;
+    }
+  }
+  return undefined;
+}
+
 export async function parseProductCatalog(filePath: string): Promise<ProductRow[]> {
   const workbook = XLSX.readFile(filePath);
   const sheetName = workbook.SheetNames[0];
   const worksheet = workbook.Sheets[sheetName];
   const data = XLSX.utils.sheet_to_json(worksheet) as Record<string, unknown>[];
 
-  return data.map((row) => ({
-    id: (row['ID'] || row['id'] || '') as string,
-    name: (row['Name'] || row['name'] || 'Unnamed Product') as string,
-    description: (row['Description'] || row['description'] || '') as string,
-    price: parseFloat((row['Price'] || row['price'] || '0') as string),
-    currency: ((row['Currency'] || row['currency'] || 'usd') as string).toLowerCase(),
-    image_url: (row['Image URL'] || row['image_url'] || '') as string,
-    category: (row['Category'] || row['category'] || '') as string,
-    sku: (row['SKU'] || row['sku'] || '') as string,
-    metadata: {
-      category: (row['Category'] || row['category'] || '') as string,
-      sku: (row['SKU'] || row['sku'] || '') as string,
-    },
-  }));
+  return data.map((row) => {
+    const category = (firstPresent(row, ['Category', 'category']) || '') as string;
+    const sku = (firstPresent(row, ['SKU', 'sku', 'default_code']) || '') as string;
+
+    return {
+      id: (firstPresent(row, ['ID', 'id']) || '') as string,
+      // Etsy Shop Manager listings CSV uses TITLE (not Name). Missing that
+      // alias created "Unnamed Product" rows on the storefront.
+      name: (firstPresent(row, ['Name', 'name', 'TITLE']) ||
+        'Unnamed Product') as string,
+      description: (firstPresent(row, [
+        'Description',
+        'description',
+        'DESCRIPTION',
+      ]) || '') as string,
+      // Etsy listings CSV uses PRICE (exact case; not Price/price). Odoo
+      // import-compatible product exports use list_price. Missing those
+      // aliases synced named rows at $0, so the storefront sold them for
+      // free. Prefer documented Price when it is also present. Do not use
+      // Odoo standard_price (cost) or Etsy QUANTITY.
+      price: parseFloat(
+        (firstPresent(row, ['Price', 'price', 'PRICE', 'list_price']) ||
+          '0') as string
+      ),
+      currency: (
+        (firstPresent(row, ['Currency', 'currency', 'CURRENCY_CODE']) ||
+          'usd') as string
+      ).toLowerCase(),
+      image_url: (firstPresent(row, ['Image URL', 'image_url', 'IMAGE1']) ||
+        '') as string,
+      category,
+      sku,
+      metadata: {
+        category,
+        sku,
+      },
+    };
+  });
 }
 
 export async function syncProductsToStripe(
