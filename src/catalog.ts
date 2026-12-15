@@ -15,26 +15,133 @@ export interface ProductRow {
   metadata?: Record<string, string>;
 }
 
+function isPresent(value: unknown): boolean {
+  return value !== undefined && value !== null && value !== '';
+}
+
+function firstPresent(row: Record<string, unknown>, keys: string[]): unknown {
+  for (const key of keys) {
+    const value = row[key];
+    if (isPresent(value)) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+function detectCsvFieldSeparator(headerLine: string): string {
+  const comma = (headerLine.match(/,/g) || []).length;
+  const semicolon = (headerLine.match(/;/g) || []).length;
+  const tab = (headerLine.match(/\t/g) || []).length;
+  if (semicolon > comma && semicolon >= tab) {
+    return ';';
+  }
+  if (tab > comma && tab >= semicolon) {
+    return '\t';
+  }
+  return ',';
+}
+
+function readCatalogWorkbook(filePath: string): XLSX.WorkBook {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.csv' || ext === '.tsv' || ext === '.txt') {
+    let text = fs.readFileSync(filePath, 'utf8');
+    if (text.charCodeAt(0) === 0xfeff) {
+      text = text.slice(1);
+    }
+    const firstLine = text.split(/\r?\n/, 1)[0] ?? '';
+    const FS = ext === '.tsv' ? '\t' : detectCsvFieldSeparator(firstLine);
+    return XLSX.read(text, { type: 'string', FS });
+  }
+  return XLSX.readFile(filePath);
+}
+
+function firstMatchingKey(
+  row: Record<string, unknown>,
+  pattern: RegExp
+): { value: unknown; match: RegExpMatchArray } | undefined {
+  for (const key of Object.keys(row)) {
+    const match = key.match(pattern);
+    if (match && isPresent(row[key])) {
+      return { value: row[key], match };
+    }
+  }
+  return undefined;
+}
+
 export async function parseProductCatalog(filePath: string): Promise<ProductRow[]> {
-  const workbook = XLSX.readFile(filePath);
+  const workbook = readCatalogWorkbook(filePath);
   const sheetName = workbook.SheetNames[0];
   const worksheet = workbook.Sheets[sheetName];
   const data = XLSX.utils.sheet_to_json(worksheet) as Record<string, unknown>[];
 
-  return data.map((row) => ({
-    id: (row['ID'] || row['id'] || '') as string,
-    name: (row['Name'] || row['name'] || 'Unnamed Product') as string,
-    description: (row['Description'] || row['description'] || '') as string,
-    price: parseFloat((row['Price'] || row['price'] || '0') as string),
-    currency: ((row['Currency'] || row['currency'] || 'usd') as string).toLowerCase(),
-    image_url: (row['Image URL'] || row['image_url'] || '') as string,
-    category: (row['Category'] || row['category'] || '') as string,
-    sku: (row['SKU'] || row['sku'] || '') as string,
-    metadata: {
-      category: (row['Category'] || row['category'] || '') as string,
-      sku: (row['SKU'] || row['sku'] || '') as string,
-    },
-  }));
+  return data.map((row) => {
+    const category = (firstPresent(row, ['Category', 'category']) || '') as string;
+    const sku = (firstPresent(row, [
+      'SKU',
+      'sku',
+      'Seller SKU',
+      'productNumber',
+      'product_number',
+    ]) || '') as string;
+
+    const shopwareName =
+      firstPresent(row, ['translations.DEFAULT.name']) ??
+      firstMatchingKey(row, /^translations\.[A-Za-z]{2}-[A-Za-z]{2}\.name$/i)?.value;
+    const shopwareDescription =
+      firstPresent(row, ['translations.DEFAULT.description']) ??
+      firstMatchingKey(row, /^translations\.[A-Za-z]{2}-[A-Za-z]{2}\.description$/i)
+        ?.value;
+    const shopwareGross = firstMatchingKey(row, /^price\.([A-Za-z]{3})\.gross$/i);
+    const shopwareNet = firstMatchingKey(row, /^price\.([A-Za-z]{3})\.net$/i);
+
+    // TikTok Shop bulk listing uses Retail Price (not Price). Shopware 6
+    // import/export uses price.DEFAULT.gross / price.EUR.gross. Missing those
+    // aliases synced named rows at $0, so the storefront sold them for free.
+    // Prefer documented Price when it is also present.
+    const priceRaw = firstPresent(row, [
+      'Price',
+      'price',
+      'Retail Price',
+      'Retail Price (Local Currency)',
+      'price.DEFAULT.gross',
+      'price_gross',
+      'price.DEFAULT.net',
+      'price_net',
+    ]);
+    const shopwarePrice = shopwareGross ?? shopwareNet;
+    const currencyRaw =
+      firstPresent(row, ['Currency', 'currency']) ??
+      (priceRaw === undefined ? shopwarePrice?.match[1] : undefined) ??
+      'usd';
+
+    return {
+      id: (firstPresent(row, ['ID', 'id']) || '') as string,
+      name: (firstPresent(row, ['Name', 'name', 'Product Name']) ||
+        shopwareName ||
+        'Unnamed Product') as string,
+      description: (firstPresent(row, [
+        'Description',
+        'description',
+        'Product Description',
+      ]) ||
+        shopwareDescription ||
+        '') as string,
+      price: parseFloat((priceRaw ?? shopwarePrice?.value ?? '0') as string),
+      currency: String(currencyRaw).toLowerCase(),
+      image_url: (firstPresent(row, [
+        'Image URL',
+        'image_url',
+        'Main Product Image',
+      ]) || '') as string,
+      category,
+      sku,
+      metadata: {
+        category,
+        sku,
+      },
+    };
+  });
 }
 
 export async function syncProductsToStripe(
