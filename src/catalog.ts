@@ -15,26 +15,80 @@ export interface ProductRow {
   metadata?: Record<string, string>;
 }
 
+function isPresent(value: unknown): boolean {
+  return value !== undefined && value !== null && value !== '';
+}
+
+function firstPresent(row: Record<string, unknown>, keys: string[]): unknown {
+  for (const key of keys) {
+    const value = row[key];
+    if (isPresent(value)) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
 export async function parseProductCatalog(filePath: string): Promise<ProductRow[]> {
   const workbook = XLSX.readFile(filePath);
   const sheetName = workbook.SheetNames[0];
   const worksheet = workbook.Sheets[sheetName];
   const data = XLSX.utils.sheet_to_json(worksheet) as Record<string, unknown>[];
 
-  return data.map((row) => ({
-    id: (row['ID'] || row['id'] || '') as string,
-    name: (row['Name'] || row['name'] || 'Unnamed Product') as string,
-    description: (row['Description'] || row['description'] || '') as string,
-    price: parseFloat((row['Price'] || row['price'] || '0') as string),
-    currency: ((row['Currency'] || row['currency'] || 'usd') as string).toLowerCase(),
-    image_url: (row['Image URL'] || row['image_url'] || '') as string,
-    category: (row['Category'] || row['category'] || '') as string,
-    sku: (row['SKU'] || row['sku'] || '') as string,
-    metadata: {
-      category: (row['Category'] || row['category'] || '') as string,
-      sku: (row['SKU'] || row['sku'] || '') as string,
-    },
-  }));
+  return data.map((row) => {
+    const category = (firstPresent(row, ['Category', 'category']) || '') as string;
+    const sku = (firstPresent(row, [
+      'SKU',
+      'sku',
+      'Variant code/SKU',
+      'Variant code / SKU',
+      'Item Code',
+      'item_code',
+    ]) || '') as string;
+
+    return {
+      id: (firstPresent(row, ['ID', 'id']) || '') as string,
+      // Katana product template uses Product name (not Name). ERPNext Item
+      // export uses Item Name / item_name (there is no Name column).
+      name: (firstPresent(row, [
+        'Name',
+        'name',
+        'Product name',
+        'Item Name',
+        'item_name',
+      ]) || 'Unnamed Product') as string,
+      description: (firstPresent(row, [
+        'Description',
+        'description',
+        'Additional info',
+      ]) || '') as string,
+      // Katana "Download current data" uses Default sales price (not Price).
+      // ERPNext Item export uses Standard Selling Rate / standard_rate.
+      // Missing those aliases synced named rows at $0, so the storefront
+      // sold them for free. Prefer documented Price when it is also present.
+      // Do not use cost columns (Katana Default purchase price, ERPNext
+      // Valuation Rate / Last Purchase Rate).
+      price: parseFloat(
+        (firstPresent(row, [
+          'Price',
+          'price',
+          'Default sales price',
+          'Standard Selling Rate',
+          'standard_rate',
+        ]) || '0') as string
+      ),
+      currency: (
+        (firstPresent(row, ['Currency', 'currency']) || 'usd') as string
+      ).toLowerCase(),
+      image_url: (firstPresent(row, ['Image URL', 'image_url']) || '') as string,
+      category,
+      sku,
+      metadata: {
+        category,
+        sku,
+      },
+    };
+  });
 }
 
 export async function syncProductsToStripe(
