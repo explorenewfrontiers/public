@@ -1,4 +1,4 @@
-const stripe = Stripe(window.STRIPE_KEY || ''); // Will be injected by the server
+let stripe = null;
 let products = [];
 let cart = [];
 
@@ -10,6 +10,21 @@ const searchInput = document.getElementById('searchInput');
 const modal = document.getElementById('productModal');
 const modalBody = document.getElementById('modalBody');
 const closeBtn = document.querySelector('.close');
+
+// Initialize Stripe with the publishable key from the server
+async function initializeStripe() {
+  try {
+    const response = await fetch('/api/stripe-key');
+    const data = await response.json();
+    if (data.publishableKey) {
+      stripe = Stripe(data.publishableKey);
+    } else {
+      console.error('Failed to initialize Stripe: No publishable key');
+    }
+  } catch (error) {
+    console.error('Error initializing Stripe:', error);
+  }
+}
 
 // Load products on page load
 async function loadProducts() {
@@ -169,6 +184,10 @@ function updateCart() {
 
 async function checkout() {
   if (cart.length === 0) return;
+  if (!stripe) {
+    alert('Stripe is not initialized. Please refresh the page.');
+    return;
+  }
 
   checkoutBtn.disabled = true;
   checkoutBtn.textContent = 'Processing...';
@@ -188,13 +207,13 @@ async function checkout() {
     const data = await response.json();
 
     if (data.sessionId) {
-      // Redirect to Stripe checkout
-      const result = await stripe.redirectToCheckout({ sessionId: data.sessionId });
-      if (result.error) {
-        alert('Error: ' + result.error.message);
-        checkoutBtn.disabled = false;
-        checkoutBtn.textContent = 'Checkout';
-      }
+      // Redirect to Stripe checkout using the sessionId
+      // This constructs the proper Stripe Checkout URL
+      window.location.href = `https://checkout.stripe.com/pay/${data.sessionId}`;
+    } else if (data.error) {
+      alert('Error: ' + data.error);
+      checkoutBtn.disabled = false;
+      checkoutBtn.textContent = 'Checkout';
     }
   } catch (error) {
     console.error('Checkout error:', error);
@@ -252,4 +271,7 @@ window.addEventListener('click', (e) => {
 checkoutBtn.addEventListener('click', checkout);
 
 // Initialize
-loadProducts();
+(async () => {
+  await initializeStripe();
+  loadProducts();
+})();

@@ -13,6 +13,14 @@ app.use(express.json());
 app.use(express.static('public'));
 
 // API Routes
+// Get Stripe publishable key
+app.get('/api/stripe-key', (req, res) => {
+  const publishableKey = process.env.STRIPE_PUBLISHABLE_KEY || '';
+  if (!publishableKey) {
+    return res.status(500).json({ error: 'Stripe publishable key not configured' });
+  }
+  res.json({ publishableKey });
+});
 app.get('/api/products', async (req, res) => {
   try {
     const limit = parseInt(req.query.limit as string) || 20;
