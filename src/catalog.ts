@@ -15,26 +15,97 @@ export interface ProductRow {
   metadata?: Record<string, string>;
 }
 
+function isPresent(value: unknown): boolean {
+  return value !== undefined && value !== null && value !== '';
+}
+
+function firstPresent(row: Record<string, unknown>, keys: string[]): unknown {
+  for (const key of keys) {
+    const value = row[key];
+    if (isPresent(value)) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+function parseMajorPrice(raw: unknown): number {
+  const parsed = parseFloat(raw as string);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 export async function parseProductCatalog(filePath: string): Promise<ProductRow[]> {
   const workbook = XLSX.readFile(filePath);
   const sheetName = workbook.SheetNames[0];
   const worksheet = workbook.Sheets[sheetName];
   const data = XLSX.utils.sheet_to_json(worksheet) as Record<string, unknown>[];
 
-  return data.map((row) => ({
-    id: (row['ID'] || row['id'] || '') as string,
-    name: (row['Name'] || row['name'] || 'Unnamed Product') as string,
-    description: (row['Description'] || row['description'] || '') as string,
-    price: parseFloat((row['Price'] || row['price'] || '0') as string),
-    currency: ((row['Currency'] || row['currency'] || 'usd') as string).toLowerCase(),
-    image_url: (row['Image URL'] || row['image_url'] || '') as string,
-    category: (row['Category'] || row['category'] || '') as string,
-    sku: (row['SKU'] || row['sku'] || '') as string,
-    metadata: {
-      category: (row['Category'] || row['category'] || '') as string,
-      sku: (row['SKU'] || row['sku'] || '') as string,
-    },
-  }));
+  return data.map((row) => {
+    const category = (firstPresent(row, ['Category', 'category']) || '') as string;
+    const sku = (firstPresent(row, [
+      'SKU',
+      'sku',
+      // JD Edwards: 2nd item number is the catalog/part number; IMITM is the
+      // short numeric key and must not be used as a Stripe product ID.
+      'IMLITM',
+      '2nd Item Number',
+      'IMAITM',
+      '3rd Item Number',
+      'IMITM',
+      // Dynamics GP IV00101 item number.
+      'ITEMNMBR',
+    ]) || '') as string;
+
+    const documentedPrice = firstPresent(row, ['Price', 'price']);
+    const jdePrice = firstPresent(row, [
+      'BPUPRC',
+      'Amount - Price per Unit',
+      'UPRC',
+    ]);
+    const gpPrice = firstPresent(row, ['LISTPRCE']);
+    // Do not use JDE COUNCS / UNCS (item cost) or GP CURRCOST / STNDCOST —
+    // those are inventory cost, not selling price.
+    const rawPrice = documentedPrice ?? jdePrice ?? gpPrice ?? '0';
+
+    return {
+      // Never treat JDE IMITM / GP ITEMNMBR as a Stripe product ID —
+      // retrieve() would 404 and the create-on-error path would duplicate.
+      id: (firstPresent(row, ['ID', 'id']) || '') as string,
+      // JDE F4101 exports IMDSC1 (no Name). GP IV00101 / SmartList exports
+      // ITEMDESC or Item Description (no Name). Prefer documented Name.
+      name: (firstPresent(row, [
+        'Name',
+        'name',
+        'IMDSC1',
+        'ITEMDESC',
+        'Item Description',
+        'ITMSHNAM',
+        'IMDSC2',
+      ]) || 'Unnamed Product') as string,
+      description: (firstPresent(row, [
+        'Description',
+        'description',
+        'IMDSC2',
+      ]) || '') as string,
+      price: parseMajorPrice(rawPrice),
+      currency: String(
+        firstPresent(row, [
+          'Currency',
+          'currency',
+          'BPCRCD',
+          'CRCD',
+          'Currency Code',
+        ]) || 'usd'
+      ).toLowerCase(),
+      image_url: (firstPresent(row, ['Image URL', 'image_url']) || '') as string,
+      category,
+      sku,
+      metadata: {
+        category: String(category),
+        sku: String(sku),
+      },
+    };
+  });
 }
 
 export async function syncProductsToStripe(
